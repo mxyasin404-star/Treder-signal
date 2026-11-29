@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Signal Board</title>
+<style>
+:root{--bg:#13212c;--row:#1b2c3a;--line:#2b4152;--text:#e8eef2;--mute:#8ea3b3;--buy:#3fc7a0;--sell:#f0657a;--wait:#e3b04b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom))}
+header{padding:20px 0 8px}
+h1{font-size:24px;margin:0 0 4px;letter-spacing:-.3px}
+.sub{color:var(--mute);font-size:13px}
+.tabs{display:flex;gap:8px;margin:12px 0 4px;overflow-x:auto;padding-bottom:4px}
+.tab{flex:0 0 auto;background:var(--row);color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:11px 14px;font-size:15px;font-weight:600;white-space:nowrap}
+.tab.on{color:var(--text);border-color:var(--wait);box-shadow:inset 0 -3px 0 var(--wait)}
+.bar{display:flex;gap:8px;align-items:center;margin:12px 0}
+select,button,input{background:var(--row);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:15px;font-family:inherit}
+button{font-weight:600}
+button:active{background:var(--line)}
+#status{color:var(--mute);font-size:12px;margin-left:auto;text-align:right}
+.keybox{background:var(--row);border:1px solid var(--line);border-radius:6px;padding:14px;margin:10px 0}
+.keybox p{margin:0 0 10px;font-size:14px;line-height:1.6}
+.keybox .row{display:flex;gap:8px}
+.keybox input{flex:1;min-width:0}
+.item{background:var(--row);border-left:5px solid var(--wait);border-radius:6px;padding:14px;margin:10px 0}
+.item.BUY{border-color:var(--buy)}.item.SELL{border-color:var(--sell)}.item.OLD{border-color:var(--line);opacity:.75}
+.top{display:flex;justify-content:space-between;align-items:baseline}
+.sym{font-size:18px;font-weight:700}
+.price{font-variant-numeric:tabular-nums;color:var(--mute)}
+.sig{font-size:22px;font-weight:800;margin:6px 0}
+.BUY .sig{color:var(--buy)}.SELL .sig{color:var(--sell)}.WAIT .sig{color:var(--wait)}.OLD .sig{color:var(--mute);font-size:17px}
+.stats{display:flex;gap:16px;font-size:13px;color:var(--mute);flex-wrap:wrap}
+.stats b{color:var(--text);font-weight:600}
+.err{color:var(--sell);font-size:13px;margin:8px 0;line-height:1.5}
+.link{background:none;border:none;color:var(--mute);text-decoration:underline;padding:4px 0;font-size:12px;font-weight:400}
+.note{color:var(--mute);font-size:12px;line-height:1.6;margin-top:20px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Signal Board</h1>
+  <div class="sub">Signals calculated from RSI, moving averages and MACD</div>
+</header>
+
+<div class="tabs" id="tabs"></div>
+
+<div class="bar">
+  <select id="tf"></select>
+  <button id="go">Refresh</button>
+  <span id="status"></span>
+</div>
+
+<div id="keyarea"></div>
+<div id="err" class="err"></div>
+<div id="list"></div>
+<button class="link" id="chgkey" style="display:none">Change API key</button>
+
+<p class="note">These are indicator calculations, not predictions. No signal is certain, and very short timeframes such as 1 minute give more false signals. Not financial advice. Use small amounts and a stop loss. Crypto data comes from Binance; forex and metals data comes from Twelve Data. Forex is closed on weekends. The free Twelve Data plan allows 8 requests per minute and 800 per day, so forex tabs refresh every 90 seconds; tap Refresh for a manual update.</p>
+
+<script>
+/* ---------- Markets (edit names or symbols here) ---------- */
+const GROUPS={
+  crypto:{label:"Crypto",type:"binance",items:[
+    ["BTCUSDT","Bitcoin BTC"],["ETHUSDT","Ethereum ETH"],["BNBUSDT","BNB"],["SOLUSDT","Solana SOL"],
+    ["XRPUSDT","XRP"],["DOGEUSDT","Dogecoin DOGE"],["ADAUSDT","Cardano ADA"],["AVAXUSDT","Avalanche AVAX"],
+    ["LINKUSDT","Chainlink LINK"],["LTCUSDT","Litecoin LTC"],["DOTUSDT","Polkadot DOT"],["TRXUSDT","Tron TRX"]]},
+  majors:{label:"Forex Majors",type:"td",items:[
+    ["EUR/USD","EUR/USD"],["GBP/USD","GBP/USD"],["USD/JPY","USD/JPY"],["USD/CHF","USD/CHF"],
+    ["AUD/USD","AUD/USD"],["USD/CAD","USD/CAD"],["NZD/USD","NZD/USD"]]},
+  crosses:{label:"Forex Crosses",type:"td",items:[
+    ["EUR/GBP","EUR/GBP"],["EUR/JPY","EUR/JPY"],["GBP/JPY","GBP/JPY"],["AUD/JPY","AUD/JPY"],
+    ["EUR/AUD","EUR/AUD"],["CHF/JPY","CHF/JPY"],["EUR/CHF","EUR/CHF"]]},
+  metals:{label:"Gold & Silver",type:"td",items:[
+    ["XAU/USD","Gold XAU/USD"],["XAG/USD","Silver XAG/USD"]]}
+};
+
+// Timeframes: [base interval, how many candles to merge]
+const BIN_TF={"30s":["1s",30],"1m":["1m",1],"2m":["1m",2],"3m":["3m",1],"5m":["5m",1],"10m":["5m",2],"15m":["15m",1],"1h":["1h",1],"2h":["2h",1],"3h":["1h",3],"4h":["4h",1]};
+const TD_TF={"1m":["1min",1],"2m":["1min",2],"3m":["1min",3],"5m":["5min",1],"10m":["5min",2],"15m":["15min",1],"1h":["1h",1],"2h":["2h",1],"3h":["1h",3],"4h":["4h",1]};
+const TD_MIN={"1min":1,"5min":5,"15min":15,"1h":60,"2h":120,"4h":240};
+const TF_LABEL={"30s":"30 sec","1m":"1 min","2m":"2 min","3m":"3 min","5m":"5 min","10m":"10 min","15m":"15 min","1h":"1 hour","2h":"2 hours","3h":"3 hours","4h":"4 hours"};
+const BIN="https://data-api.binance.vision/api/v3/klines";
+const TD="https://api.twelvedata.com/time_series";
+
+let current="crypto";
+const $=id=>document.getElementById(id);
+const isTd=()=>GROUPS[current].type==="td";
+
+/* ---------- Indicators ---------- */
+function sma(a,n){return a.map((_,i)=>i<n-1?null:a.slice(i-n+1,i+1).reduce((s,x)=>s+x,0)/n)}
+function ema(a,n){const k=2/(n+1);const r=[];a.forEach((v,i)=>r.push(i===0?v:v*k+r[i-1]*(1-k)));return r}
+function rsi(c,n=14){
+  let g=0,l=0;
+  for(let i=1;i<=n;i++){const d=c[i]-c[i-1];d>=0?g+=d:l-=d}
+  g/=n;l/=n;
+  for(let i=n+1;i<c.length;i++){const d=c[i]-c[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n}
+  return l===0?100:100-100/(1+g/l);
+}
+function analyse(c){
+  if(c.length<60)throw new Error("Not enough data");
+  const last=c[c.length-1];
+  const r=rsi(c);
+  const s20=sma(c,20).at(-1), s50=sma(c,50).at(-1);
+  const e12=ema(c,12), e26=ema(c,26);
+  const macd=e12.map((v,i)=>v-e26[i]);
+  const hist=macd.at(-1)-ema(macd,9).at(-1);
+  let score=0;
+  if(r<35)score++; else if(r>65)score--;
+  score+= s20>s50?1:-1;
+  score+= hist>0?1:-1;
+  const sig=score>=2?"BUY":score<=-2?"SELL":"WAIT";
+  return {last,r,s20,s50,hist,score,sig};
+}
+function aggregate(c,f){
+  if(f===1)return c;
+  const r=[];
+  for(let i=c.length-1;i>=0;i-=f)r.unshift(c[i]);
+  return r;
+}
+
+/* ---------- Data ---------- */
+async function binanceCloses(sym,tf){
+  const [base,f]=BIN_TF[tf];
+  const total=200*f;
+  let out=[],end=null;
+  while(out.length<total){
+    const n=Math.min(1000,total-out.length);
+    const res=await fetch(`${BIN}?symbol=${sym}&interval=${base}&limit=${n}`+(end?`&endTime=${end}`:""));
+    if(!res.ok)throw new Error("Binance "+res.status);
+    const d=await res.json();
+    if(!d.length)break;
+    out=d.concat(out);
+    end=d[0][0]-1;
+  }
+  return aggregate(out.map(k=>+k[4]),f);
+}
+
+// Local guard for the free plan limit (8 credits per minute)
+let tdLog=[];
+function tdBudget(cost){
+  const now=Date.now();
+  tdLog=tdLog.filter(x=>now-x.t<61000);
+  const used=tdLog.reduce((s,x)=>s+x.c,0);
+  if(used+cost>8){
+    const wait=Math.ceil((61000-(now-tdLog[0].t))/1000);
+    throw new Error(`Free plan limit reached (8 requests per minute). Wait about ${wait} seconds, then tap Refresh.`);
+  }
+  tdLog.push({t:now,c:cost});
+}
+
+async function twelveGroup(items,tf,key){
+  const [base,f]=TD_TF[tf];
+  const size=Math.min(5000,200*f);
+  tdBudget(items.length);
+  const syms=items.map(x=>x[0]).join(",");
+  const url=`${TD}?symbol=${encodeURIComponent(syms)}&interval=${base}&outputsize=${size}&apikey=${encodeURIComponent(key)}`;
+  const res=await fetch(url);
+  const j=await res.json();
+  if(j.status==="error")throw new Error(j.message||"Twelve Data error");
+  const out={};
+  items.forEach(([s])=>{
+    const node=j[s];
+    if(!node||node.status==="error"||!node.values||!node.values.length){out[s]={error:(node&&node.message)||"No data returned"};return}
+    const vals=node.values.slice().reverse();
+    const closes=aggregate(vals.map(v=>+v.close),f);
+    const lastDt=new Date(node.values[0].datetime.replace(" ","T")+"Z");
+    out[s]={closes,lastDt,minutes:TD_MIN[base]};
+  });
+  return out;
+}
+
+/* ---------- Rendering ---------- */
+const fmt=n=>n>=100?n.toFixed(2):n>=1?n.toFixed(4):n.toFixed(5);
+function card(name,a,stale){
+  const el=document.createElement("div");
+  if(stale){
+    el.className="item OLD";
+    el.innerHTML=`<div class="top"><span class="sym">${name}</span><span class="price">${fmt(a.last)}</span></div>
+    <div class="sig">Market closed or data is old</div>
+    <div class="stats"><span>Last candle: <b>${stale}</b></span></div>`;
+    return el;
+  }
+  el.className="item "+a.sig;
+  el.innerHTML=`<div class="top"><span class="sym">${name}</span><span class="price">${fmt(a.last)}</span></div>
+  <div class="sig">${a.sig}</div>
+  <div class="stats"><span>RSI <b>${a.r.toFixed(1)}</b></span><span>MA20 <b>${a.s20>a.s50?"> ":"< "}MA50</b></span><span>MACD <b>${a.hist>0?"rising":"falling"}</b></span><span>Score <b>${a.score}/3</b></span></div>`;
+  return el;
+}
+function errCard(name,msg){
+  const el=document.createElement("div");
+  el.className="item OLD";
+  el.innerHTML=`<div class="top"><span class="sym">${name}</span></div><div class="stats">${msg}</div>`;
+  return el;
+}
+
+/* ---------- API key (stays in this browser only) ---------- */
+function getKey(){try{return localStorage.getItem("td_key")||""}catch(e){return ""}}
+function setKey(k){try{localStorage.setItem("td_key",k)}catch(e){}}
+function showKeyBox(){
+  $("keyarea").innerHTML=`<div class="keybox"><p>Forex and metals data needs your free Twelve Data API key. It is stored only in this phone's browser.</p>
+  <div class="row"><input id="keyin" placeholder="Paste API key here" autocapitalize="off" autocomplete="off" spellcheck="false"><button id="keysave">Save</button></div></div>`;
+  $("keysave").onclick=()=>{const v=$("keyin").value.trim();if(v){setKey(v);load()}};
+}
+
+/* ---------- Main load ---------- */
+let busy=false;
+async function load(){
+  if(busy)return;
+  busy=true;
+  const tf=$("tf").value;
+  const g=GROUPS[current];
+  const st=$("status"),list=$("list");
+  $("err").textContent="";
+  $("keyarea").innerHTML="";
+  $("chgkey").style.display=g.type==="td"&&getKey()?"inline-block":"none";
+  try{
+    if(g.type==="binance"){
+      st.textContent="Loading...";
+      const rows=await Promise.all(g.items.map(async([sym,name])=>{
+        try{return card(name,analyse(await binanceCloses(sym,tf)))}
+        catch(e){return errCard(name,"Could not load")}
+      }));
+      list.replaceChildren(...rows);
+    }else{
+      const key=getKey();
+      if(!key){list.replaceChildren();st.textContent="";showKeyBox();return}
+      st.textContent="Loading...";
+      const data=await twelveGroup(g.items,tf,key);
+      const rows=g.items.map(([s,name])=>{
+        const d=data[s];
+        if(d.error)return errCard(name,d.error);
+        try{
+          const a=analyse(d.closes);
+          const ageMin=(Date.now()-d.lastDt.getTime())/60000;
+          const stale=ageMin>Math.max(15,d.minutes*3)?d.lastDt.toLocaleString():null;
+          return card(name,a,stale);
+        }catch(e){return errCard(name,"Not enough data, try another timeframe")}
+      });
+      list.replaceChildren(...rows);
+    }
+    st.textContent="Updated "+new Date().toLocaleTimeString();
+  }catch(e){
+    $("err").textContent="Problem: "+e.message;
+    st.textContent="";
+    if(g.type==="td"&&/key|apikey|401|invalid/i.test(e.message))showKeyBox();
+  }finally{
+    busy=false;
+  }
+}
+
+function fillTf(){
+  const keys=Object.keys(isTd()?TD_TF:BIN_TF);
+  const old=$("tf").value;
+  $("tf").innerHTML=keys.map(k=>`<option value="${k}">${TF_LABEL[k]}</option>`).join("");
+  $("tf").value=keys.includes(old)?old:(keys.includes("1h")?"1h":keys[0]);
+}
+function setGroup(id){
+  current=id;
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("on",b.dataset.id===id));
+  $("list").replaceChildren();
+  fillTf();
+  load();
+}
+Object.entries(GROUPS).forEach(([id,g])=>{
+  const b=document.createElement("button");
+  b.className="tab"+(id===current?" on":"");
+  b.dataset.id=id;
+  b.textContent=g.label;
+  b.onclick=()=>setGroup(id);
+  $("tabs").appendChild(b);
+});
+$("go").onclick=load;
+$("tf").onchange=load;
+$("chgkey").onclick=()=>{try{localStorage.removeItem("td_key")}catch(e){}load()};
+
+fillTf();
+load();
+let tick=0;
+setInterval(()=>{
+  tick++;
+  if(document.hidden)return;
+  if(isTd()&&tick%3)return; // forex refreshes every 90 seconds to protect the free limit
+  load();
+},30000);
+</script>
+</body>
+</html>
