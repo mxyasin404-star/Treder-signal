@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>সিগন্যাল বোর্ড</title>
+<style>
+:root{--bg:#13212c;--row:#1b2c3a;--line:#2b4152;--text:#e8eef2;--mute:#8ea3b3;--buy:#3fc7a0;--sell:#f0657a;--wait:#e3b04b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI","Noto Sans Bengali",sans-serif;padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom))}
+header{padding:20px 0 12px}
+h1{font-size:24px;margin:0 0 4px;letter-spacing:-.3px}
+.sub{color:var(--mute);font-size:13px}
+.bar{display:flex;gap:8px;align-items:center;margin:12px 0}
+select,button{background:var(--row);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:15px}
+button{font-weight:600}
+button:active{background:var(--line)}
+#status{color:var(--mute);font-size:12px;margin-left:auto}
+.item{background:var(--row);border-left:5px solid var(--wait);border-radius:6px;padding:14px;margin:10px 0}
+.item.BUY{border-color:var(--buy)}.item.SELL{border-color:var(--sell)}
+.top{display:flex;justify-content:space-between;align-items:baseline}
+.sym{font-size:18px;font-weight:700}
+.price{font-variant-numeric:tabular-nums;color:var(--mute)}
+.sig{font-size:22px;font-weight:800;margin:6px 0}
+.BUY .sig{color:var(--buy)}.SELL .sig{color:var(--sell)}.WAIT .sig{color:var(--wait)}
+.stats{display:flex;gap:16px;font-size:13px;color:var(--mute);flex-wrap:wrap}
+.stats b{color:var(--text);font-weight:600}
+.note{color:var(--mute);font-size:12px;line-height:1.6;margin-top:20px}
+</style>
+</head>
+<body>
+<header>
+  <h1>সিগন্যাল বোর্ড</h1>
+  <div class="sub">RSI · মুভিং এভারেজ · MACD থেকে হিসাব করা সিগন্যাল</div>
+</header>
+<div class="bar">
+  <select id="tf">
+    <option value="30s">৩০ সেকেন্ড</option>
+    <option value="1m">১ মিনিট</option>
+    <option value="2m">২ মিনিট</option>
+    <option value="3m">৩ মিনিট</option>
+    <option value="5m">৫ মিনিট</option>
+    <option value="10m">১০ মিনিট</option>
+    <option value="15m">১৫ মিনিট</option>
+    <option value="1h" selected>১ ঘণ্টা</option>
+    <option value="2h">২ ঘণ্টা</option>
+    <option value="3h">৩ ঘণ্টা</option>
+    <option value="4h">৪ ঘণ্টা</option>
+  </select>
+  <button id="go">রিফ্রেশ</button>
+  <span id="status"></span>
+</div>
+<div id="list"></div>
+<p class="note">এটা শুধু ইন্ডিকেটরের হিসাব, ভবিষ্যদ্বাণী নয়। কোনো সিগন্যালই নিশ্চিত নয়। আর্থিক পরামর্শ নয়; ট্রেড করলে স্টপ লস ও ছোট পজিশন ব্যবহার করুন। ডেটা: Binance পাবলিক API।</p>
+
+<script>
+const COINS=["BTCUSDT","ETHUSDT","BNBUSDT","SOLUSDT","XRPUSDT","DOGEUSDT"];
+const API="https://data-api.binance.vision/api/v3/klines";
+// Binance-এ ৩০সে, ২মি, ১০মি, ৩ঘ নেই; তাই ছোট ক্যান্ডেল জুড়ে বানানো হয় [মূল ইন্টারভাল, কতটা জুড়ব]
+const TFS={"30s":["1s",30],"1m":["1m",1],"2m":["1m",2],"3m":["3m",1],"5m":["5m",1],"10m":["5m",2],"15m":["15m",1],"1h":["1h",1],"2h":["2h",1],"3h":["1h",3],"4h":["4h",1]};
+async function getCloses(sym,tf){
+  const [base,f]=TFS[tf];
+  const total=200*f;
+  let out=[],end=null;
+  while(out.length<total){
+    const n=Math.min(1000,total-out.length);
+    const res=await fetch(`${API}?symbol=${sym}&interval=${base}&limit=${n}`+(end?`&endTime=${end}`:""));
+    if(!res.ok)throw new Error(res.status);
+    const d=await res.json();
+    if(!d.length)break;
+    out=d.concat(out);
+    end=d[0][0]-1;
+  }
+  const c=out.map(k=>+k[4]);
+  if(f===1)return c;
+  const r=[];
+  for(let i=c.length-1;i>=0;i-=f)r.unshift(c[i]);
+  return r;
+}
+
+function sma(a,n){return a.map((_,i)=>i<n-1?null:a.slice(i-n+1,i+1).reduce((s,x)=>s+x,0)/n)}
+function ema(a,n){const k=2/(n+1);const r=[];a.forEach((v,i)=>r.push(i===0?v:v*k+r[i-1]*(1-k)));return r}
+function rsi(c,n=14){
+  let g=0,l=0;
+  for(let i=1;i<=n;i++){const d=c[i]-c[i-1];d>=0?g+=d:l-=d}
+  g/=n;l/=n;
+  for(let i=n+1;i<c.length;i++){const d=c[i]-c[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n}
+  return l===0?100:100-100/(1+g/l);
+}
+function analyse(c){
+  const last=c[c.length-1];
+  const r=rsi(c);
+  const s20=sma(c,20).at(-1), s50=sma(c,50).at(-1);
+  const macd=ema(c,12).map((v,i)=>v-ema(c,26)[i]);
+  const hist=macd.at(-1)-ema(macd,9).at(-1);
+  let score=0;
+  if(r<35)score++; else if(r>65)score--;
+  score+= s20>s50?1:-1;
+  score+= hist>0?1:-1;
+  const sig=score>=2?"BUY":score<=-2?"SELL":"WAIT";
+  return {last,r,s20,s50,hist,score,sig};
+}
+const label={BUY:"কিনুন (BUY)",SELL:"বিক্রি (SELL)",WAIT:"অপেক্ষা (WAIT)"};
+const fmt=n=>n>=100?n.toFixed(2):n>=1?n.toFixed(3):n.toFixed(5);
+
+async function load(){
+  const tf=document.getElementById("tf").value;
+  const list=document.getElementById("list");
+  const st=document.getElementById("status");
+  st.textContent="লোড হচ্ছে...";
+  list.innerHTML="";
+  let failed=0;
+  await Promise.all(COINS.map(async sym=>{
+    try{
+      const a=analyse(await getCloses(sym,tf));
+      const el=document.createElement("div");
+      el.className="item "+a.sig;
+      el.style.order=COINS.indexOf(sym);
+      el.innerHTML=`<div class="top"><span class="sym">${sym.replace("USDT","")}</span><span class="price">$${fmt(a.last)}</span></div>
+      <div class="sig">${label[a.sig]}</div>
+      <div class="stats"><span>RSI <b>${a.r.toFixed(1)}</b></span><span>MA20 <b>${a.s20>a.s50?"> ":"< "}MA50</b></span><span>MACD <b>${a.hist>0?"ঊর্ধ্বমুখী":"নিম্নমুখী"}</b></span><span>স্কোর <b>${a.score}/3</b></span></div>`;
+      list.appendChild(el);
+    }catch(e){failed++}
+  }));
+  list.style.display="flex";list.style.flexDirection="column";
+  st.textContent=failed?`${failed}টি কয়েন লোড হয়নি`:"আপডেট: "+new Date().toLocaleTimeString("bn-BD");
+}
+document.getElementById("go").onclick=load;
+document.getElementById("tf").onchange=load;
+load();
+setInterval(load,30000);
+</script>
+</body>
+</html>
